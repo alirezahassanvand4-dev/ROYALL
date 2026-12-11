@@ -41,6 +41,28 @@ function normalizeRoomCode(v: string): string {
     .toUpperCase()
     .replace(/\s+/g, "");
 }
+function digitsToNumber(v: string): number {
+  const t = v
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/\D/g, "");
+  return t ? Number(t) : 0;
+}
+function NumField({ value, onValue, label }: { value: number; onValue: (n: number) => void; label?: string }) {
+  const [text, setText] = useState(String(value));
+  return (
+    <input
+      aria-label={label}
+      type="text"
+      inputMode="numeric"
+      value={text}
+      onChange={(e) => {
+        setText(e.target.value);
+        onValue(digitsToNumber(e.target.value));
+      }}
+    />
+  );
+}
 export function useIdentity() {
   return useQuery({
     queryKey: ["identity"],
@@ -356,14 +378,7 @@ export function RoomForm({
         <div className="fields-grid">
           <label className="field">
             ظرفیت بازیکنان
-            <input
-              aria-label="ظرفیت بازیکنان"
-              type="number"
-              min={5}
-              max={30}
-              value={capacity}
-              onChange={(e) => setCapacity(Number(e.target.value))}
-            />
+            <NumField label="ظرفیت بازیکنان" value={capacity} onValue={setCapacity} />
           </label>
           <label className="field">
             حالت بازی
@@ -383,23 +398,11 @@ export function RoomForm({
           </label>
           <label className="field">
             گفت‌وگو (ثانیه)
-            <input
-              type="number"
-              min={30}
-              max={600}
-              value={discussion}
-              onChange={(e) => setDiscussion(Number(e.target.value))}
-            />
+            <NumField label="گفت‌وگو" value={discussion} onValue={setDiscussion} />
           </label>
           <label className="field">
             رأی‌گیری (ثانیه)
-            <input
-              type="number"
-              min={15}
-              max={180}
-              value={voting}
-              onChange={(e) => setVoting(Number(e.target.value))}
-            />
+            <NumField label="رأی‌گیری" value={voting} onValue={setVoting} />
           </label>
         </div>
         <div className="text-xs text-muted-foreground">پیش‌نمایش نقش‌ها ({deck.length})</div>
