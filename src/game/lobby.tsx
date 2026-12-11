@@ -33,10 +33,19 @@ import { command, listRooms, joinByCode, type Role } from "./service";
 import { modes, factions, recommendRoles, phases } from "./rules";
 import { EmailLogin } from "./email-login";
 import { signInAsGuest } from "./guest-auth";
+import { parentSessionReady } from "./parent-session";
+function normalizeRoomCode(v: string): string {
+  return v
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .toUpperCase()
+    .replace(/\s+/g, "");
+}
 export function useIdentity() {
   return useQuery({
     queryKey: ["identity"],
     queryFn: async () => {
+      await parentSessionReady;
       const { data, error } = await supabase.auth.getUser();
       if (error) return null;
       return data.user;
@@ -805,8 +814,11 @@ export function Lobby() {
           <input
             aria-label="کد اتاق"
             value={code}
-            onChange={(e) => setCode(e.target.value)}
+            onChange={(e) => setCode(normalizeRoomCode(e.target.value))}
             dir="ltr"
+            inputMode="text"
+            autoCapitalize="characters"
+            autoComplete="off"
             maxLength={6}
           />
           <Button disabled={code.length !== 6} onClick={byCode}>
