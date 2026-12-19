@@ -53,6 +53,7 @@ export type Database = {
       mafia_messages: {
         Row: {
           body: string
+          channel: string
           created_at: string
           id: string
           name: string
@@ -62,6 +63,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           body: string
+          channel?: string
           created_at?: string
           id?: string
           name: string
@@ -70,6 +72,7 @@ export type Database = {
         }
         Update: {
           body?: string
+          channel?: string
           created_at?: string
           id?: string
           name?: string
@@ -96,6 +99,9 @@ export type Database = {
           room_id: string
           silenced: boolean
           user_id: string
+          spectator: boolean
+          muted: boolean
+          chat_blocked: boolean
         }
         ComputedFields: never
         Insert: {
@@ -107,6 +113,9 @@ export type Database = {
           room_id: string
           silenced?: boolean
           user_id: string
+          spectator?: boolean
+          muted?: boolean
+          chat_blocked?: boolean
         }
         Update: {
           alive?: boolean
@@ -117,6 +126,9 @@ export type Database = {
           room_id?: string
           silenced?: boolean
           user_id?: string
+          spectator?: boolean
+          muted?: boolean
+          chat_blocked?: boolean
         }
         Relationships: [
           {
@@ -175,6 +187,12 @@ export type Database = {
           title: string
           voting_seconds: number
           winner: string | null
+          god_mode: boolean
+          paused_at: string | null
+          speaker_id: string | null
+          speaker_until: string | null
+          speaker_order: string[]
+          turn_seconds: number
         }
         ComputedFields: never
         Insert: {
@@ -192,6 +210,12 @@ export type Database = {
           title: string
           voting_seconds?: number
           winner?: string | null
+          god_mode?: boolean
+          paused_at?: string | null
+          speaker_id?: string | null
+          speaker_until?: string | null
+          speaker_order?: string[]
+          turn_seconds?: number
         }
         Update: {
           capacity?: number
@@ -208,6 +232,12 @@ export type Database = {
           title?: string
           voting_seconds?: number
           winner?: string | null
+          god_mode?: boolean
+          paused_at?: string | null
+          speaker_id?: string | null
+          speaker_until?: string | null
+          speaker_order?: string[]
+          turn_seconds?: number
         }
         Relationships: []
       }
@@ -284,6 +314,14 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      mafia_voice_plan: {
+        Args: { p_room: string }
+        Returns: { user_id: string; name: string; channel: string; can_publish: boolean; can_subscribe: boolean }[]
+      }
+      mafia_voice_access: {
+        Args: { p_room: string }
+        Returns: { name: string; channel: string; can_publish: boolean; can_subscribe: boolean }[]
+      }
       mafia_list_rooms: {
         Args: Record<PropertyKey, never>
         Returns: {
@@ -295,6 +333,9 @@ export type Database = {
           phase: string
           discussion_seconds: number
           created_at: string
+          player_count: number
+          is_member: boolean
+          joinable: boolean
         }[]
       }
       mafia_command: {
