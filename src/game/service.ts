@@ -78,3 +78,8 @@ export async function deleteRoom(roomId: string) {
   const { error } = await looseRpc("mafia_delete_room", { p_room: roomId });
   if (error) throw new Error(error.message);
 }
+/** Saves name/avatar for the current user (creates the profile row if missing; bypasses RLS silently ignoring updates). */
+export async function saveProfile(name: string, avatar: number) {
+  const { error } = await looseRpc("mafia_save_profile", { p_name: name, p_avatar: avatar });
+  if (error) throw new Error(error.message);
+}

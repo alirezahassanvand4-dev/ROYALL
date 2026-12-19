@@ -27,7 +27,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import cover from "@/assets/mafia-cover.asset.json";
 import { portraits } from "./portraits";
-import { command, listRooms, joinByCode, myDeletableRooms, deleteRoom, type Role } from "./service";
+import { command, listRooms, joinByCode, myDeletableRooms, deleteRoom, saveProfile, type Role } from "./service";
 import { modes, factions, recommendRoles, phases } from "./rules";
 import { ensureGuestIdentity } from "./guest-auth";
 function normalizeRoomCode(v: string): string {
@@ -145,7 +145,7 @@ export function SignIn({
         .from("profiles")
         .select("*")
         .eq("id", user.id)
-        .single();
+        .maybeSingle();
       if (error) throw error;
       return data;
     },
@@ -169,16 +169,14 @@ export function SignIn({
   }, [user?.id, profile?.id]);
   async function save() {
     if (!user) return;
-    const { error } = await supabase
-      .from("profiles")
-      .update({ display_name: name, avatar_index: avatar })
-      .eq("id", user.id);
-    if (error) toast.error(error.message);
-    else {
+    try {
+      await saveProfile(name, avatar);
       markOnboarded();
-      qc.invalidateQueries({ queryKey: ["profile"] });
+      await qc.invalidateQueries({ queryKey: ["profile"] });
       toast.success("پروفایل ذخیره شد");
       onOpenChange(false);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "ذخیرهٔ پروفایل انجام نشد");
     }
   }
   return (
