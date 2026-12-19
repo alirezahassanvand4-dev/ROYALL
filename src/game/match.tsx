@@ -26,10 +26,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { GameHeader, SignIn, RoomForm, Footer, useIdentity } from "./lobby";
+import { GodPanel } from "./god-panel";
 import { command, roomSnapshot } from "./service";
 import { portraits } from "./portraits";
 import { phases, factions, recommendRoles } from "./rules";
-import type { LiveKitVoice } from "./voice";
+import type { LiveKitVoice, VoiceInfo } from "./voice";
+import { syncVoice } from "./voice-sync-client";
 async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
@@ -63,31 +65,70 @@ export function Match({ roomId }: { roomId: string }) {
   const voiceRef = useRef<LiveKitVoice | null>(null);
   const [voice, setVoice] = useState<"off" | "connecting" | "on">("off");
   const [micOn, setMicOn] = useState(false);
+  const [chatTab, setChatTab] = useState<"public" | "mafia">("public");
   useEffect(() => {
     return () => {
       void voiceRef.current?.disconnect();
       voiceRef.current = null;
     };
   }, [roomId]);
-  async function joinVoice() {
-    setVoice("connecting");
+  const wantVoice = useRef(false);
+  const connectingVoice = useRef(false);
+  const connectedKey = useRef("");
+  const [voiceInfo, setVoiceInfo] = useState<VoiceInfo | null>(null);
+  async function connectVoice(quiet: boolean): Promise<boolean> {
+    if (connectingVoice.current) return false;
+    connectingVoice.current = true;
     try {
       const { LiveKitVoice } = await import("./voice");
+      await voiceRef.current?.disconnect();
+      voiceRef.current = null;
       const v = new LiveKitVoice();
-      await v.connect(roomId);
+      const info = await v.connect(roomId);
+      v.onDropped(() => {
+        if (voiceRef.current !== v) return;
+        voiceRef.current = null;
+        setVoice("off");
+        setMicOn(false);
+        setVoiceInfo(null);
+        // The server moved us or the connection broke: ask for the right room again.
+        setTimeout(() => {
+          if (wantVoice.current) void connectVoice(true);
+        }, 1200);
+      });
+      v.onPermission((canPublish) => {
+        setVoiceInfo((cur) => (cur ? { ...cur, canPublish } : cur));
+        if (!canPublish) setMicOn(false);
+      });
       voiceRef.current = v;
+      connectedKey.current = voiceKey;
+      setVoiceInfo(info);
       setMicOn(false);
       setVoice("on");
+      return true;
     } catch (e) {
+      voiceRef.current = null;
       setVoice("off");
-      toast.error(e instanceof Error ? e.message : "اتصال صوتی ناموفق بود");
+      setMicOn(false);
+      setVoiceInfo(null);
+      if (!quiet) toast.error(e instanceof Error ? e.message : "اتصال صوتی ناموفق بود");
+      return false;
+    } finally {
+      connectingVoice.current = false;
     }
   }
+  async function joinVoice() {
+    wantVoice.current = true;
+    setVoice("connecting");
+    await connectVoice(false);
+  }
   async function leaveVoice() {
+    wantVoice.current = false;
     await voiceRef.current?.disconnect();
     voiceRef.current = null;
     setVoice("off");
     setMicOn(false);
+    setVoiceInfo(null);
   }
   async function toggleMic() {
     try {
@@ -181,9 +222,14 @@ export function Match({ roomId }: { roomId: string }) {
   const me = snap?.players.find((p) => p.user_id === user?.id);
   const host = room?.host_id === user?.id;
   const role = roles.find((r) => r.id === snap?.secret?.role_id);
+  const paused = !!room?.paused_at;
+  const clock = paused && room?.paused_at ? Date.parse(room.paused_at) : now;
   const seconds = room?.deadline
-    ? Math.max(0, Math.ceil((Date.parse(room.deadline) - now) / 1000))
+    ? Math.max(0, Math.ceil((Date.parse(room.deadline) - clock) / 1000))
     : 0;
+  const players = snap?.players.filter((p) => !p.spectator) ?? [];
+  const god = snap?.players.find((p) => p.user_id === room?.host_id && p.spectator);
+  const speaker = players.find((p) => p.user_id === room?.speaker_id);
   async function act(action: string, data: Record<string, string> = {}) {
     setBusy(true);
     try {
@@ -210,15 +256,62 @@ export function Match({ roomId }: { roomId: string }) {
       busy ||
       room.phase === "waiting" ||
       room.phase === "finished" ||
+      paused ||
       seconds > 0
     )
       return;
     const timer = setTimeout(() => act("advance"), 700 + Math.random() * 1200);
     return () => clearTimeout(timer);
-  }, [room?.phase, room?.round, seconds, !!me, busy]);
+  }, [room?.phase, room?.round, seconds, !!me, busy, paused]);
   const voted = snap?.actions.some((a) => a.round === room?.round && a.phase === room?.phase);
-  const alive = snap?.players.filter((p) => p.alive).length ?? 0;
-  const chatAllowed = !!me?.alive && !me.silenced && room?.phase !== "night";
+  const alive = players.filter((p) => p.alive).length;
+  const chatAllowed =
+    !!me &&
+    (me.spectator ||
+      (me.alive && !me.silenced && !me.chat_blocked && !paused && room?.phase !== "night"));
+  const mafiaChatAllowed =
+    !!me &&
+    !me.spectator &&
+    me.alive &&
+    !me.chat_blocked &&
+    !paused &&
+    room?.phase === "night" &&
+    role?.faction === "mafia";
+  const showMafiaTab =
+    role?.faction === "mafia" || !!me?.spectator || !!snap?.messages.some((m) => m.channel === "mafia");
+  const tab: "public" | "mafia" = showMafiaTab ? chatTab : "public";
+  const visibleMessages = snap?.messages.filter((m) => (m.channel ?? "public") === tab) ?? [];
+  const canSend = tab === "mafia" ? mafiaChatAllowed : chatAllowed;
+  // The voice room a player belongs to only changes with night/day, life and role; permissions follow live.
+  const voiceKey = [room?.phase === "night", me?.alive, me?.spectator, snap?.secret?.role_id].join("|");
+  const syncKey = [
+    room?.phase,
+    room?.round,
+    room?.paused_at,
+    room?.speaker_id,
+    players.map((p) => `${p.alive ? 1 : 0}${p.muted ? 1 : 0}${p.silenced ? 1 : 0}`).join(""),
+  ].join("|");
+  useEffect(() => {
+    if (room?.phase === "night" && role?.faction === "mafia") setChatTab("mafia");
+    else setChatTab("public");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.phase, role?.faction]);
+  useEffect(() => {
+    if (!wantVoice.current || !room || connectingVoice.current) return;
+    if (voice === "on" && connectedKey.current === voiceKey) return;
+    void connectVoice(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceKey, !!room]);
+  useEffect(() => {
+    if (!room || !me) return;
+    void syncVoice(roomId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncKey, !!me]);
+  useEffect(() => {
+    if (voice !== "on") return;
+    const t = setInterval(() => void syncVoice(roomId), 10000);
+    return () => clearInterval(t);
+  }, [voice, roomId]);
   return (
     <div className={`app-shell ${room?.phase === "night" ? "night" : ""}`}>
       <GameHeader onProfile={() => setAuth(true)} />
@@ -233,8 +326,8 @@ export function Match({ roomId }: { roomId: string }) {
         ) : !user ? (
           <div className="empty-state">
             <Shield />
-            <h1>برای ورود به اتاق وارد حساب شوید</h1>
-            <Button onClick={() => setAuth(true)}>ورود به بازی</Button>
+            <h1>اتصال به بازی برقرار نشد</h1>
+            <Button onClick={() => qc.invalidateQueries({ queryKey: ["identity"] })}>تلاش دوباره</Button>
           </div>
         ) : error ? (
           <div className="empty-state">
@@ -278,7 +371,7 @@ export function Match({ roomId }: { roomId: string }) {
                     </b>
                   </span>
                   <span>
-                    {snap?.players.length} / {room.capacity} بازیکن
+                    {players.length} / {room.capacity} بازیکن
                   </span>
                 </div>
               </div>
@@ -313,7 +406,7 @@ export function Match({ roomId }: { roomId: string }) {
                   onClick={() => {
                     if (
                       window.confirm(
-                        host ? "با خروج میزبان اتاق بسته می‌شود. ادامه؟" : "از اتاق خارج می‌شوید؟",
+                        host ? "اتاق باقی می‌ماند و مدیریت آن به بازیکن دیگری منتقل می‌شود. خارج می‌شوید؟" : "از اتاق خارج می‌شوید؟ (در بازی جاری می‌توانید برگردید)",
                       )
                     )
                       act("leave");
@@ -358,8 +451,8 @@ export function Match({ roomId }: { roomId: string }) {
                   <Button
                     disabled={
                       busy ||
-                      !snap?.players.every((p) => p.ready) ||
-                      (snap?.players.length ?? 0) < 5
+                      !players.every((p) => p.ready) ||
+                      players.length < 5
                     }
                     onClick={() => act("start")}
                   >
@@ -367,7 +460,7 @@ export function Match({ roomId }: { roomId: string }) {
                     شروع بازی
                   </Button>
                 )}
-                {room.phase === "waiting" && (
+                {room.phase === "waiting" && !me.spectator && (
                   <Button
                     variant={me.ready ? "secondary" : "default"}
                     onClick={() => act("ready")}
@@ -377,18 +470,7 @@ export function Match({ roomId }: { roomId: string }) {
                     {me.ready ? "آماده‌ام" : "اعلام آمادگی"}
                   </Button>
                 )}
-                {host && !["waiting", "finished"].includes(room.phase) && (
-                  <Button
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => {
-                      if (window.confirm("این مرحله زودتر پایان یابد؟")) act("advance");
-                    }}
-                  >
-                    مرحله بعد
-                    <ArrowLeft />
-                  </Button>
-                )}
+                {paused && <span className="pill pill-gold">متوقف شد</span>}
                 {host && room.phase === "finished" && (
                   <Button onClick={() => act("restart")} disabled={busy}>
                     بازی دوباره
@@ -401,12 +483,12 @@ export function Match({ roomId }: { roomId: string }) {
                 {room.phase === "waiting" ? (
                   <div className="py-5">
                     <h2 className="text-sm mb-3">
-                      ترکیب پیشنهادی با {snap?.players.length} بازیکن
+                      ترکیب پیشنهادی با {players.length} بازیکن
                     </h2>
                     <div className="flex flex-wrap gap-2">
                       {(room.selected_roles.length
                         ? room.selected_roles
-                        : recommendRoles(Math.max(5, snap?.players.length ?? 5), room.mode)
+                        : recommendRoles(Math.max(5, players.length), room.mode)
                       ).map((r, i) => (
                         <span className="pill pill-gold" key={i}>
                           {roles.find((z) => z.id === r)?.name}
@@ -449,6 +531,20 @@ export function Match({ roomId }: { roomId: string }) {
                 {snap?.secret?.result && room.phase !== "waiting" && (
                   <p className="text-sm text-gold mb-5">{snap.secret.result}</p>
                 )}
+                {god && (
+                  <p className="small-copy mb-3">
+                    <Crown size={12} className="inline text-gold" /> گاد: {god.name}
+                  </p>
+                )}
+                {speaker && room.phase !== "finished" && (
+                  <p className="text-sm text-gold mb-3">
+                    نوبت صحبت: {speaker.name}
+                    {speaker.user_id === user.id ? " (شما)" : ""}
+                  </p>
+                )}
+                {host && room.phase !== "waiting" && (
+                  <GodPanel room={room} players={players} busy={busy} act={act} />
+                )}
                 <h2 className="section-title text-sm mb-4">
                   <Users />
                   بازیکنان{" "}
@@ -459,7 +555,7 @@ export function Match({ roomId }: { roomId: string }) {
                   )}
                 </h2>
                 <div className="player-grid">
-                  {snap?.players.map((p, i) => {
+                  {players.map((p, i) => {
                     const reveal = snap.reveals.find((z) => z.user_id === p.user_id);
                     const publicRole = roles.find((z) => z.id === reveal?.role_id);
                     return (
@@ -495,7 +591,8 @@ export function Match({ roomId }: { roomId: string }) {
                           {room.phase === "voting" &&
                             p.alive &&
                             p.user_id !== user.id &&
-                            me.alive && (
+                            me.alive &&
+                            !me.spectator && (
                               <Button
                                 size="sm"
                                 variant="outline"
@@ -510,6 +607,7 @@ export function Match({ roomId }: { roomId: string }) {
                           {room.phase === "night" &&
                             p.alive &&
                             me.alive &&
+                            !me.spectator &&
                             role?.ability !== "none" && (
                               <Button
                                 size="sm"
@@ -563,11 +661,21 @@ export function Match({ roomId }: { roomId: string }) {
                   <Send />
                   گفت‌وگوی اتاق
                 </h2>
+                {showMafiaTab && (
+                  <div className="flex gap-2">
+                    <Button size="sm" variant={tab === "public" ? "secondary" : "ghost"} onClick={() => setChatTab("public")}>
+                      عمومی
+                    </Button>
+                    <Button size="sm" variant={tab === "mafia" ? "secondary" : "ghost"} onClick={() => setChatTab("mafia")}>
+                      مافیا
+                    </Button>
+                  </div>
+                )}
                 <div className="chat-history">
-                  {!snap?.messages.length ? (
+                  {!visibleMessages.length ? (
                     <p className="small-copy">هنوز پیامی ارسال نشده است.</p>
                   ) : (
-                    snap.messages.map((m) => (
+                    visibleMessages.map((m) => (
                       <div className="chat-message" key={m.id}>
                         <strong>{m.name}</strong>
                         <p className="mt-1">{m.body}</p>
@@ -579,22 +687,22 @@ export function Match({ roomId }: { roomId: string }) {
                   className="flex gap-2"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    act("chat", { body: message });
+                    act("chat", { body: message, channel: tab });
                   }}
                 >
                   <input
                     aria-label="پیام"
-                    placeholder={chatAllowed ? "پیام خود را بنویس…" : "گفت‌وگو در دسترس نیست"}
+                    placeholder={canSend ? "پیام خود را بنویس…" : "گفت‌وگو در دسترس نیست"}
                     maxLength={500}
                     value={message}
-                    disabled={!chatAllowed}
+                    disabled={!canSend}
                     onChange={(e) => setMessage(e.target.value)}
                     className="text-xs"
                   />
                   <Button
                     type="submit"
                     size="icon"
-                    disabled={!chatAllowed || !message.trim() || busy}
+                    disabled={!canSend || !message.trim() || busy}
                     aria-label="ارسال پیام"
                   >
                     <Send />
@@ -603,7 +711,7 @@ export function Match({ roomId }: { roomId: string }) {
                 <div className="border-t pt-4">
                   {voice === "on" ? (
                     <div className="flex gap-2">
-                      <Button variant="outline" className="flex-1" onClick={toggleMic}>
+                      <Button variant="outline" className="flex-1" onClick={toggleMic} disabled={!voiceInfo?.canPublish}>
                         {micOn ? <Mic /> : <MicOff />}
                         {micOn ? "قطع میکروفون" : "روشن‌کردن میکروفون"}
                       </Button>
@@ -626,8 +734,12 @@ export function Match({ roomId }: { roomId: string }) {
                     {voice === "on"
                       ? micOn
                         ? "میکروفون شما روشن است."
-                        : "به صدا وصل هستید؛ میکروفون خاموش است."
-                      : "اتاق صوتی مخصوص همین بازی است."}
+                        : voiceInfo?.canPublish
+                          ? `${voiceInfo.channel === "mafia" ? "اتاق صوتی مافیا" : "اتاق صوتی عمومی"}؛ میکروفون خاموش است.`
+                          : `${voiceInfo?.channel === "mafia" ? "اتاق صوتی مافیا" : "اتاق صوتی عمومی"}؛ فقط شنونده هستید.`
+                      : wantVoice.current
+                        ? "در این مرحله صدا برای شما فعال نیست؛ خودکار وصل می‌شوید."
+                        : "اتاق صوتی مخصوص همین بازی است."}
                   </p>
                 </div>
                 <div className="small-copy flex items-center gap-2">

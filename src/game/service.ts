@@ -14,7 +14,7 @@ export async function command(action: string, roomId: string | null, data: Json 
 export type LobbyRoom = Pick<
   Room,
   "id" | "code" | "title" | "capacity" | "mode" | "phase" | "discussion_seconds" | "created_at"
->;
+> & { player_count: number; is_member: boolean; joinable: boolean };
 
 export async function listRooms(): Promise<LobbyRoom[]> {
   const { data, error } = await supabase.rpc("mafia_list_rooms");
