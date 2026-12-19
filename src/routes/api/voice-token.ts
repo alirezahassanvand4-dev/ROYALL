@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { createClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
-import { mafiaVoiceRoomName, signLiveKitToken } from "@/game/livekit-token";
+import { mafiaVoiceChannelRoom, signLiveKitToken, type VoiceChannel } from "@/game/livekit-token";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -32,14 +32,8 @@ export const Route = createFileRoute("/api/voice-token")({
         } catch {
           return json({ error: "درخواست نامعتبر است" }, 400);
         }
-        let room: string;
-        try {
-          room = mafiaVoiceRoomName(roomId);
-        } catch {
-          return json({ error: "شناسه اتاق نامعتبر است" }, 400);
-        }
 
-        // User-scoped client: Supabase verifies the token and RLS applies as that user.
+        // User-scoped client: Supabase verifies the token and the database decides what this player may do.
         const supabase = createClient<Database>(url, anon, {
           global: { headers: { Authorization: `Bearer ${jwt}` } },
           auth: { persistSession: false, autoRefreshToken: false, storage: undefined },
@@ -48,25 +42,29 @@ export const Route = createFileRoute("/api/voice-token")({
         const userId = claims?.claims?.sub;
         if (claimsError || !userId) return json({ error: "نشست نامعتبر است" }, 401);
 
-        const { data: player, error } = await supabase
-          .from("mafia_players")
-          .select("name")
-          .eq("room_id", roomId)
-          .eq("user_id", userId)
-          .eq("removed", false)
-          .maybeSingle();
-        if (error) return json({ error: "بررسی عضویت ناموفق بود" }, 500);
-        if (!player) return json({ error: "عضو این اتاق نیستید" }, 403);
+        const { data: rows, error } = await supabase.rpc("mafia_voice_access", { p_room: roomId });
+        if (error) return json({ error: "بررسی دسترسی صوتی ناموفق بود" }, 500);
+        const access = rows?.[0];
+        // No row: not a member, or no voice for this player right now (e.g. citizens at night).
+        if (!access) return json({ error: "در این مرحله گفت‌وگوی صوتی برای شما فعال نیست" }, 403);
 
+        let room: string;
+        try {
+          room = mafiaVoiceChannelRoom(roomId, access.channel as VoiceChannel);
+        } catch {
+          return json({ error: "شناسه اتاق نامعتبر است" }, 400);
+        }
         const token = await signLiveKitToken({
           apiKey,
           apiSecret,
           identity: userId,
-          name: player.name,
+          name: access.name,
           room,
-          ttlSeconds: 3600,
+          ttlSeconds: 600,
+          canPublish: access.can_publish,
+          canSubscribe: access.can_subscribe,
         });
-        return json({ token, url: livekitUrl, room });
+        return json({ token, url: livekitUrl, room, channel: access.channel, canPublish: access.can_publish });
       },
     },
   },
