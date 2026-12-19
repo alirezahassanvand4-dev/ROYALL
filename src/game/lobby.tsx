@@ -12,7 +12,6 @@ import {
   DoorOpen,
   Radio,
   ChevronLeft,
-  LogOut,
   Settings2,
   Gamepad2,
   BookOpen,
@@ -24,16 +23,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
-import { lovable } from "@/integrations/lovable";
-import { LovableMark } from "@lovable.dev/cloud-auth-js/react";
 import { toast } from "sonner";
 import cover from "@/assets/mafia-cover.asset.json";
 import { portraits } from "./portraits";
 import { command, listRooms, joinByCode, type Role } from "./service";
 import { modes, factions, recommendRoles, phases } from "./rules";
-import { EmailLogin } from "./email-login";
-import { signInAsGuest } from "./guest-auth";
-import { parentSessionReady } from "./parent-session";
+import { ensureGuestIdentity } from "./guest-auth";
 function normalizeRoomCode(v: string): string {
   return v
     .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
@@ -67,12 +62,15 @@ export function useIdentity() {
   return useQuery({
     queryKey: ["identity"],
     queryFn: async () => {
-      await parentSessionReady;
-      const { data, error } = await supabase.auth.getUser();
-      if (error) return null;
-      return data.user;
+      // 1) session from the ROYAL parent app, 2) existing session, 3) automatic guest sign-in.
+      try {
+        return await ensureGuestIdentity();
+      } catch {
+        return null;
+      }
     },
     staleTime: 30000,
+    retry: 2,
   });
 }
 export function GameHeader({
@@ -120,17 +118,8 @@ export function GameHeader({
         مافیا رویال
       </span>
       <Button variant="outline" onClick={onProfile}>
-        {user ? (
-          <>
-            <Users />
-            حساب من
-          </>
-        ) : (
-          <>
-            <DoorOpen />
-            ورود / ثبت‌نام
-          </>
-        )}
+        <Users />
+        پروفایل من
       </Button>
     </header>
   );
@@ -144,7 +133,6 @@ export function SignIn({
 }) {
   const { data: user } = useIdentity();
   const qc = useQueryClient();
-  const navigate = useNavigate();
   const [name, setName] = useState("");
   const [avatar, setAvatar] = useState(0);
   const { data: profile } = useQuery({
@@ -167,16 +155,17 @@ export function SignIn({
       setAvatar(profile.avatar_index);
     }
   }, [profile]);
-  async function sign(provider: "google" | "lovable") {
-    const result = await lovable.auth.signInWithOAuth(provider, {
-      redirect_uri: window.location.origin,
-    });
-    if (result.error) toast.error(result.error.message);
-    else if (!result.redirected) {
-      await qc.invalidateQueries();
-      onOpenChange(false);
-    }
-  }
+  const onboardKey = user ? `mafia-onboarded-${user.id}` : "";
+  const markOnboarded = () => {
+    try { if (onboardKey) localStorage.setItem(onboardKey, "1"); } catch { /* storage unavailable */ }
+  };
+  useEffect(() => {
+    if (!user || !profile || open) return;
+    let done = false;
+    try { done = localStorage.getItem(onboardKey) === "1"; } catch { done = true; }
+    if (!done && profile.display_name === "بازیکن" && profile.games_played === 0) onOpenChange(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, profile?.id]);
   async function save() {
     if (!user) return;
     const { error } = await supabase
@@ -185,17 +174,18 @@ export function SignIn({
       .eq("id", user.id);
     if (error) toast.error(error.message);
     else {
+      markOnboarded();
       qc.invalidateQueries({ queryKey: ["profile"] });
       toast.success("پروفایل ذخیره شد");
       onOpenChange(false);
     }
   }
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(v) => { if (!v) markOnboarded(); onOpenChange(v); }}>
       <DialogContent className="dialog-body">
-        <DialogTitle>{user ? "حساب بازیکن" : "به مافیا رویال خوش آمدید"}</DialogTitle>
+        <DialogTitle>{user ? "پروفایل بازیکن" : "به مافیا رویال خوش آمدید"}</DialogTitle>
         <DialogDescription>
-          {user ? "نام و تصویر بازیکن" : "برای پیوستن به اتاق یا ساخت بازی وارد شوید."}
+          {user ? "نام و تصویر بازیکن" : "ورود خودکار انجام می‌شود."}
         </DialogDescription>
         {user ? (
           <>
@@ -221,70 +211,22 @@ export function SignIn({
               <span>پیروزی‌ها: {profile?.wins ?? 0}</span>
             </div>
             <Button onClick={save}>ذخیره پروفایل</Button>
-            <Button
-              variant="ghost"
-              onClick={async () => {
-                await qc.cancelQueries();
-                qc.clear();
-                const { error } = await supabase.auth.signOut();
-                if (error) { toast.error("خروج انجام نشد؛ دوباره تلاش کنید."); return; }
-                onOpenChange(false);
-                await navigate({ to: "/", replace: true });
-              }}
-            >
-              <LogOut />
-              خروج از حساب
-            </Button>
           </>
         ) : (
           <>
+            <p className="small-copy">در حال اتصال به بازی…</p>
             <Button
               className="h-11"
               onClick={async () => {
                 try {
-                  await signInAsGuest();
+                  await ensureGuestIdentity();
                   await qc.invalidateQueries();
-                  onOpenChange(false);
-                  toast.success("به‌عنوان مهمان وارد بازی شدید");
                 } catch (e) {
-                  toast.error(e instanceof Error ? e.message : "ورود مهمان انجام نشد");
+                  toast.error(e instanceof Error ? e.message : "اتصال انجام نشد");
                 }
               }}
             >
-              <Users />
-              ورود سریع به‌عنوان مهمان
-            </Button>
-            <div className="text-center text-xs text-muted-foreground">بدون نیاز به ایمیل یا رمز عبور</div>
-            <div className="border-t border-border" />
-            <EmailLogin onSignedIn={async () => {
-              await qc.invalidateQueries();
-              onOpenChange(false);
-            }} />
-            <div className="border-t border-border" />
-            <Button variant="outline" className="google-button h-11" onClick={() => sign("google")}>
-              <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
-                <path
-                  fill="#4285F4"
-                  d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
-                />
-              </svg>
-              ادامه با Google
-            </Button>
-            <Button variant="outline" className="h-11" onClick={() => sign("lovable")}>
-              <LovableMark />
-              ادامه با Lovable
+              تلاش دوباره
             </Button>
           </>
         )}
@@ -319,6 +261,7 @@ export function RoomForm({
   const [discussion, setDiscussion] = useState(initial?.discussion_seconds ?? 120);
   const [voting, setVoting] = useState(initial?.voting_seconds ?? 45);
   const [busy, setBusy] = useState(false);
+  const [godMode, setGodMode] = useState(true);
   const [custom, setCustom] = useState(initial?.selected_roles ?? []);
   const qc = useQueryClient();
   const { data: roles = [] } = useQuery({
@@ -351,6 +294,7 @@ export function RoomForm({
         discussion,
         voting,
         roles: custom,
+        ...(roomId ? {} : { god_mode: godMode }),
         name: profile?.display_name ?? "بازیکن",
       });
       if (id) {
@@ -446,6 +390,12 @@ export function RoomForm({
             </Button>
           </>
         )}
+        {!roomId && (
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={godMode} onChange={(e) => setGodMode(e.target.checked)} />
+            من گاد (گرداننده) باشم و بازی نکنم
+          </label>
+        )}
         <Button disabled={busy || !title.trim() || capacity < 5 || capacity > 30} onClick={submit}>
           <Plus />
           {busy ? "در حال ذخیره…" : roomId ? "ذخیره تنظیمات" : "ساخت اتاق"}
@@ -485,20 +435,6 @@ export function Lobby() {
     queryFn: listRooms,
     enabled: !!user,
     refetchInterval: 15000,
-  });
-  const { data: memberships = [] } = useQuery({
-    queryKey: ["my-rooms", user?.id],
-    enabled: !!user,
-    queryFn: async () => {
-      if (!user) return [];
-      const { data } = await supabase
-        .from("mafia_players")
-        .select("room_id")
-        .eq("user_id", user.id)
-        .eq("removed", false)
-        .limit(60);
-      return data ?? [];
-    },
   });
   useEffect(() => {
     if (!user) return;
@@ -691,7 +627,13 @@ export function Lobby() {
                     <div className="room-card-top">
                       <h3>{r.title}</h3>
                       <span className="pill">
-                        {r.phase === "waiting" ? "آماده پیوستن" : "در حال بازی"}
+                        {r.phase === "finished"
+                          ? "پایان‌یافته"
+                          : r.phase !== "waiting"
+                            ? "در حال بازی"
+                            : r.player_count >= r.capacity
+                              ? "تکمیل"
+                              : "آماده پیوستن"}
                       </span>
                     </div>
                     <div className="room-detail">
@@ -701,7 +643,7 @@ export function Lobby() {
                       </span>
                       <span>
                         <Users />
-                        {r.capacity} نفر
+                        {r.player_count}/{r.capacity} نفر
                       </span>
                       <span>
                         <Clock />
@@ -718,12 +660,16 @@ export function Lobby() {
                       <Button
                         variant="outline"
                         size="sm"
-                        disabled={
-                          r.phase !== "waiting" && !memberships.some((m) => m.room_id === r.id)
-                        }
+                        disabled={!r.is_member && !r.joinable}
                         onClick={() => joinRoom(r.id)}
                       >
-                        {r.phase === "waiting" ? "پیوستن" : "بازگشت"}
+                        {r.is_member
+                          ? "بازگشت"
+                          : r.joinable
+                            ? "پیوستن"
+                            : r.phase === "waiting"
+                              ? "تکمیل"
+                              : "در جریان"}
                         <ArrowLeft />
                       </Button>
                     </div>
