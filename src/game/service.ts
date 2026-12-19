@@ -65,3 +65,16 @@ export async function roomSnapshot(id: string) {
     reveals: reveals.data ?? [],
   };
 }
+
+type LooseRpc = (fn: string, args?: object) => Promise<{ data: unknown; error: { message: string } | null }>;
+const looseRpc = supabase.rpc.bind(supabase) as unknown as LooseRpc;
+/** Rooms the current user may delete (creator or game owner). */
+export async function myDeletableRooms(): Promise<string[]> {
+  const { data, error } = await looseRpc("mafia_deletable_rooms");
+  if (error) return [];
+  return (data ?? []) as string[];
+}
+export async function deleteRoom(roomId: string) {
+  const { error } = await looseRpc("mafia_delete_room", { p_room: roomId });
+  if (error) throw new Error(error.message);
+}

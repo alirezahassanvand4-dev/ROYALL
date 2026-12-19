@@ -19,6 +19,7 @@ import {
   CircleHelp,
   LockKeyhole,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -26,7 +27,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import cover from "@/assets/mafia-cover.asset.json";
 import { portraits } from "./portraits";
-import { command, listRooms, joinByCode, type Role } from "./service";
+import { command, listRooms, joinByCode, myDeletableRooms, deleteRoom, type Role } from "./service";
 import { modes, factions, recommendRoles, phases } from "./rules";
 import { ensureGuestIdentity } from "./guest-auth";
 function normalizeRoomCode(v: string): string {
@@ -423,6 +424,8 @@ export function Lobby() {
   const [auth, setAuth] = useState(false);
   const [create, setCreate] = useState(false);
   const [join, setJoin] = useState(false);
+  const [toDelete, setToDelete] = useState<{ id: string; title: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [code, setCode] = useState("");
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
@@ -448,6 +451,27 @@ export function Lobby() {
       supabase.removeChannel(channel);
     };
   }, [user, qc]);
+  const { data: deletable = [] } = useQuery({
+    queryKey: ["deletable-rooms", user?.id],
+    enabled: !!user,
+    queryFn: myDeletableRooms,
+    refetchInterval: 15000,
+  });
+  async function confirmDelete() {
+    if (!toDelete) return;
+    setDeleting(true);
+    try {
+      await deleteRoom(toDelete.id);
+      toast.success("اتاق حذف شد");
+      setToDelete(null);
+      await qc.invalidateQueries({ queryKey: ["rooms"] });
+      await qc.invalidateQueries({ queryKey: ["deletable-rooms"] });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "حذف اتاق انجام نشد");
+    } finally {
+      setDeleting(false);
+    }
+  }
   function requireUser(fn: () => void) {
     if (!user) setAuth(true);
     else fn();
@@ -672,6 +696,16 @@ export function Lobby() {
                               : "در جریان"}
                         <ArrowLeft />
                       </Button>
+                      {deletable.includes(r.id) && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label="حذف اتاق"
+                          onClick={() => setToDelete({ id: r.id, title: r.title })}
+                        >
+                          <Trash2 />
+                        </Button>
+                      )}
                     </div>
                   </article>
                 ))}
@@ -756,6 +790,21 @@ export function Lobby() {
         onOpenChange={setCreate}
         onSaved={(id) => navigate({ to: "/room/$roomId", params: { roomId: id } })}
       />
+      <Dialog open={!!toDelete} onOpenChange={(v) => !v && setToDelete(null)}>
+        <DialogContent className="dialog-body">
+          <DialogTitle>حذف اتاق</DialogTitle>
+          <DialogDescription>
+            اتاق «{toDelete?.title}» و همهٔ اطلاعات آن برای همیشه حذف می‌شود.
+          </DialogDescription>
+          <Button disabled={deleting} onClick={confirmDelete}>
+            <Trash2 />
+            {deleting ? "در حال حذف…" : "بله، حذف شود"}
+          </Button>
+          <Button variant="ghost" onClick={() => setToDelete(null)}>
+            انصراف
+          </Button>
+        </DialogContent>
+      </Dialog>
       <Dialog open={join} onOpenChange={setJoin}>
         <DialogContent className="dialog-body">
           <DialogTitle>ورود با کد اتاق</DialogTitle>
